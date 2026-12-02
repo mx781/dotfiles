@@ -133,32 +133,129 @@ vim.api.nvim_create_autocmd('OptionSet', {
   end,
 })
 
--- Markdown preview: <leader>mp renders the file with glow in a vertical
--- terminal split; quitting the pager (q) closes the split.
+-- Markdown preview: <leader>mp renders the buffer with glow into `less -RS`
+-- in a vertical split; q closes it. Prose wraps at the window width, while
+-- tables are rendered at their natural width (glow would truncate their
+-- cells to fit) and scroll sideways with the arrow keys. Re-renders when the
+-- preview window is resized.
+local glow_preview = {}
+
+local function md_is_table_delim(line)
+  local s = line:gsub('%s', '')
+  return s:find('|', 1, true) ~= nil and s:find('-', 1, true) ~= nil
+    and s:match('^[|:%-]+$') ~= nil
+end
+
+-- Split markdown lines into prose and table chunks (ignoring fenced code).
+local function md_chunks(lines)
+  local out, cur, fence, i = {}, {}, nil, 1
+  local function flush(kind)
+    if #cur > 0 then
+      table.insert(out, { kind = kind, text = table.concat(cur, '\n') })
+      cur = {}
+    end
+  end
+  while i <= #lines do
+    local l = lines[i]
+    local f = l:match('^%s*(```+)') or l:match('^%s*(~~~+)')
+    if fence then
+      if f and f:sub(1, 1) == fence:sub(1, 1) and #f >= #fence then fence = nil end
+      table.insert(cur, l); i = i + 1
+    elseif f then
+      fence = f
+      table.insert(cur, l); i = i + 1
+    elseif l:find('|', 1, true) and lines[i + 1] and md_is_table_delim(lines[i + 1]) then
+      flush('prose')
+      while i <= #lines and lines[i]:find('|', 1, true) and lines[i]:match('%S') do
+        table.insert(cur, lines[i]); i = i + 1
+      end
+      flush('table')
+    else
+      table.insert(cur, l); i = i + 1
+    end
+  end
+  flush('prose')
+  return out
+end
+
+local function glow_render(text, width)
+  local r = vim.system({ 'glow', '-s', 'dark', '-w', tostring(width), '-' },
+    { stdin = text, env = { CLICOLOR_FORCE = '1' } }):wait()
+  if r.code ~= 0 then return { (r.stderr or ''):gsub('\n', ' ') } end
+  local ls = vim.split(r.stdout, '\n', { plain = true })
+  local function blank(x) return (x:gsub('\27%[[%d;]*m', '')):match('^%s*$') end
+  while #ls > 0 and blank(ls[1]) do table.remove(ls, 1) end
+  while #ls > 0 and blank(ls[#ls]) do table.remove(ls) end
+  return ls
+end
+
+local function glow_preview_render(st)
+  if not (vim.api.nvim_win_is_valid(st.win) and vim.api.nvim_buf_is_valid(st.src)) then return end
+  local width = math.max(20, vim.api.nvim_win_get_width(st.win) - 2)
+  local out = { '' }
+  for _, c in ipairs(md_chunks(vim.api.nvim_buf_get_lines(st.src, 0, -1, false))) do
+    local ls = glow_render(c.text, c.kind == 'table' and 0 or width)
+    if #ls > 0 then
+      vim.list_extend(out, ls)
+      table.insert(out, '')
+    end
+  end
+  vim.fn.writefile(out, st.tmp)
+
+  local old = st.buf
+  local buf = vim.api.nvim_create_buf(false, true)
+  st.buf = buf
+  vim.api.nvim_win_set_buf(st.win, buf)
+  for opt, val in pairs({ number = false, relativenumber = false, signcolumn = 'no' }) do
+    vim.wo[st.win][opt] = val
+  end
+  vim.api.nvim_win_call(st.win, function()
+    vim.fn.jobstart({ 'less', '-RS', st.tmp }, {
+      term = true,
+      on_exit = function()
+        vim.schedule(function()
+          if st.buf ~= buf then return end -- replaced by a re-render
+          pcall(vim.api.nvim_del_autocmd, st.au)
+          os.remove(st.tmp)
+          if vim.api.nvim_win_is_valid(st.win) and #vim.api.nvim_list_wins() > 1 then
+            vim.api.nvim_win_close(st.win, true)
+          end
+          if vim.api.nvim_buf_is_valid(buf) then vim.api.nvim_buf_delete(buf, { force = true }) end
+        end)
+      end,
+    })
+  end)
+  if old and vim.api.nvim_buf_is_valid(old) then vim.api.nvim_buf_delete(old, { force = true }) end
+  if vim.api.nvim_get_current_win() == st.win then vim.cmd('startinsert') end
+end
+
+function glow_preview.open()
+  if vim.fn.executable('glow') == 0 then
+    vim.notify('glow not installed', vim.log.levels.ERROR)
+    return
+  end
+  local st = { src = vim.api.nvim_get_current_buf(), tmp = vim.fn.tempname(), tick = 0 }
+  vim.cmd('vnew')
+  st.win = vim.api.nvim_get_current_win()
+  st.buf = vim.api.nvim_get_current_buf()
+  st.au = vim.api.nvim_create_autocmd('WinResized', {
+    callback = function()
+      if not vim.tbl_contains(vim.v.event.windows, st.win) then return end
+      st.tick = st.tick + 1
+      local tick = st.tick
+      vim.defer_fn(function()
+        if tick == st.tick then glow_preview_render(st) end
+      end, 150)
+    end,
+  })
+  glow_preview_render(st)
+end
+
 vim.api.nvim_create_autocmd('FileType', {
   pattern = 'markdown',
   callback = function(ev)
-    vim.keymap.set('n', '<leader>mp', function()
-      if vim.fn.executable('glow') == 0 then
-        vim.notify('glow not installed', vim.log.levels.ERROR)
-        return
-      end
-      if vim.bo.modified then vim.cmd('silent write') end
-      local file = vim.fn.expand('%:p')
-      vim.cmd('vnew')
-      local buf = vim.api.nvim_get_current_buf()
-      vim.fn.jobstart({ 'glow', '-p', '-s', 'dark', file }, {
-        term = true,
-        on_exit = function()
-          vim.schedule(function()
-            if vim.api.nvim_buf_is_valid(buf) then
-              vim.api.nvim_buf_delete(buf, { force = true })
-            end
-          end)
-        end,
-      })
-      vim.cmd('startinsert')
-    end, { buffer = ev.buf, desc = 'Preview markdown with glow' })
+    vim.keymap.set('n', '<leader>mp', glow_preview.open,
+      { buffer = ev.buf, desc = 'Preview markdown with glow' })
   end,
 })
 
