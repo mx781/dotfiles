@@ -133,6 +133,35 @@ vim.api.nvim_create_autocmd('OptionSet', {
   end,
 })
 
+-- Markdown preview: <leader>mp renders the file with glow in a vertical
+-- terminal split; quitting the pager (q) closes the split.
+vim.api.nvim_create_autocmd('FileType', {
+  pattern = 'markdown',
+  callback = function(ev)
+    vim.keymap.set('n', '<leader>mp', function()
+      if vim.fn.executable('glow') == 0 then
+        vim.notify('glow not installed', vim.log.levels.ERROR)
+        return
+      end
+      if vim.bo.modified then vim.cmd('silent write') end
+      local file = vim.fn.expand('%:p')
+      vim.cmd('vnew')
+      local buf = vim.api.nvim_get_current_buf()
+      vim.fn.jobstart({ 'glow', '-p', '-s', 'dark', file }, {
+        term = true,
+        on_exit = function()
+          vim.schedule(function()
+            if vim.api.nvim_buf_is_valid(buf) then
+              vim.api.nvim_buf_delete(buf, { force = true })
+            end
+          end)
+        end,
+      })
+      vim.cmd('startinsert')
+    end, { buffer = ev.buf, desc = 'Preview markdown with glow' })
+  end,
+})
+
 local treesitter = require('nvim-treesitter')
 treesitter.setup {
   install_dir = vim.fn.stdpath('data') .. '/site',
