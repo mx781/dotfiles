@@ -178,30 +178,25 @@ local function md_chunks(lines)
   return out
 end
 
-local function glow_render(text, width)
-  local r = vim.system({ 'glow', '-s', 'dark', '-w', tostring(width), '-' },
-    { stdin = text, env = { CLICOLOR_FORCE = '1' } }):wait()
-  if r.code ~= 0 then return { (r.stderr or ''):gsub('\n', ' ') } end
-  local ls = vim.split(r.stdout, '\n', { plain = true })
-  local function blank(x) return (x:gsub('\27%[[%d;]*m', '')):match('^%s*$') end
-  while #ls > 0 and blank(ls[1]) do table.remove(ls, 1) end
-  while #ls > 0 and blank(ls[#ls]) do table.remove(ls) end
-  return ls
+-- Render one chunk asynchronously; cb gets the output lines (nil on error).
+local function glow_render(text, width, cb)
+  vim.system({ 'glow', '-s', 'dark', '-w', tostring(width), '-' },
+    { stdin = text, env = { CLICOLOR_FORCE = '1' } }, function(r)
+      vim.schedule(function()
+        if r.code ~= 0 then return cb(nil, r.stderr) end
+        local ls = vim.split(r.stdout, '\n', { plain = true })
+        local function blank(x) return (x:gsub('\27%[[%d;]*m', '')):match('^%s*$') end
+        while #ls > 0 and blank(ls[1]) do table.remove(ls, 1) end
+        while #ls > 0 and blank(ls[#ls]) do table.remove(ls) end
+        cb(ls)
+      end)
+    end)
 end
 
-local function glow_preview_render(st)
-  if not (vim.api.nvim_win_is_valid(st.win) and vim.api.nvim_buf_is_valid(st.src)) then return end
-  local width = math.max(20, vim.api.nvim_win_get_width(st.win) - 2)
-  local out = { '' }
-  for _, c in ipairs(md_chunks(vim.api.nvim_buf_get_lines(st.src, 0, -1, false))) do
-    local ls = glow_render(c.text, c.kind == 'table' and 0 or width)
-    if #ls > 0 then
-      vim.list_extend(out, ls)
-      table.insert(out, '')
-    end
-  end
+-- Show the rendered lines in a fresh `less` terminal in the preview window,
+-- replacing the previous one only now, so a re-render never blanks the view.
+local function glow_preview_show(st, out)
   vim.fn.writefile(out, st.tmp)
-
   local old = st.buf
   local buf = vim.api.nvim_create_buf(false, true)
   st.buf = buf
@@ -215,6 +210,7 @@ local function glow_preview_render(st)
       on_exit = function()
         vim.schedule(function()
           if st.buf ~= buf then return end -- replaced by a re-render
+          st.closed = true
           pcall(vim.api.nvim_del_autocmd, st.au)
           os.remove(st.tmp)
           if vim.api.nvim_win_is_valid(st.win) and #vim.api.nvim_list_wins() > 1 then
@@ -229,23 +225,67 @@ local function glow_preview_render(st)
   if vim.api.nvim_get_current_win() == st.win then vim.cmd('startinsert') end
 end
 
+-- Chunks render in parallel; tables (width-independent) and prose at a given
+-- width are cached, so a resize only runs glow for prose at new widths.
+local function glow_preview_render(st)
+  if st.closed or not (vim.api.nvim_win_is_valid(st.win) and vim.api.nvim_buf_is_valid(st.src)) then return end
+  local width = math.max(20, vim.api.nvim_win_get_width(st.win) - 2)
+  st.width = width
+  st.gen = st.gen + 1
+  local gen = st.gen
+  local chunks = md_chunks(vim.api.nvim_buf_get_lines(st.src, 0, -1, false))
+  local parts, pending = {}, #chunks
+
+  local function finish()
+    if gen ~= st.gen or st.closed or not vim.api.nvim_win_is_valid(st.win) then return end
+    local out = { '' }
+    for i = 1, #chunks do
+      if parts[i] and #parts[i] > 0 then
+        vim.list_extend(out, parts[i])
+        table.insert(out, '')
+      end
+    end
+    glow_preview_show(st, out)
+  end
+
+  if vim.tbl_count(st.cache) > 64 then st.cache = {} end
+  for i, c in ipairs(chunks) do
+    local w = c.kind == 'table' and 0 or width
+    local key = w .. '\0' .. c.text
+    if st.cache[key] then
+      parts[i] = st.cache[key]
+      pending = pending - 1
+    else
+      glow_render(c.text, w, function(ls, err)
+        if ls then st.cache[key] = ls else parts[i] = { ((err or 'glow failed'):gsub('\n', ' ')) } end
+        parts[i] = parts[i] or ls
+        pending = pending - 1
+        if pending == 0 then finish() end
+      end)
+    end
+  end
+  if pending == 0 then finish() end
+end
+
 function glow_preview.open()
   if vim.fn.executable('glow') == 0 then
     vim.notify('glow not installed', vim.log.levels.ERROR)
     return
   end
-  local st = { src = vim.api.nvim_get_current_buf(), tmp = vim.fn.tempname(), tick = 0 }
+  local st = { src = vim.api.nvim_get_current_buf(), tmp = vim.fn.tempname(), tick = 0, gen = 0, cache = {} }
   vim.cmd('vnew')
   st.win = vim.api.nvim_get_current_win()
   st.buf = vim.api.nvim_get_current_buf()
   st.au = vim.api.nvim_create_autocmd('WinResized', {
     callback = function()
       if not vim.tbl_contains(vim.v.event.windows, st.win) then return end
+      -- Height-only changes are handled by less itself.
+      if vim.api.nvim_win_get_width(st.win) - 2 == st.width then return end
       st.tick = st.tick + 1
       local tick = st.tick
       vim.defer_fn(function()
         if tick == st.tick then glow_preview_render(st) end
-      end, 150)
+      end, 40)
     end,
   })
   glow_preview_render(st)
