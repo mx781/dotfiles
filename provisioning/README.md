@@ -45,8 +45,9 @@ not change its OS or hardware capability flags. Profile variables live in
 `profiles/`, and reusable implementation lives in `roles/`.
 
 Bootstrap installs Ansible for both profiles. The `developer` role installs
-AWS CLI from Debian's `awscli` package. To install only AWS CLI on Pucc, run
-from this directory:
+the latest AWS CLI v2 with AWS's official installer into `~/.local/aws-cli`
+(on PATH via `.bashrc`), updating it on every run. To install or update only
+AWS CLI on Pucc, run from this directory:
 
 ```sh
 ansible-playbook site.yml --ask-become-pass \

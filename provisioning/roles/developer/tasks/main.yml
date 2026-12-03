@@ -1,10 +1,19 @@
 ---
-- name: Install AWS CLI
-  ansible.builtin.apt:
-    name: awscli
-    state: present
-    update_cache: true
-    cache_valid_time: 3600
+- name: Install or update AWS CLI v2
+  ansible.builtin.shell: |
+    set -o pipefail
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    cd "$tmp"
+    curl -sSfLo awscliv2.zip https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip
+    unzip -qo awscliv2.zip
+    ./aws/install -i "$HOME/.local/aws-cli" -b "$HOME/.local/aws-cli/bin" --update
+  args:
+    executable: /bin/bash
+  become_user: "{{ target_user }}"
+  environment:
+    HOME: "{{ target_home }}"
+  changed_when: true
   tags: [aws-cli]
 
 - name: Create APT keyring directory
