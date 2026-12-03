@@ -177,6 +177,9 @@ export BUN_INSTALL="$HOME/.bun"
 # opencode
 [ -d "$HOME/.opencode/bin" ] && export PATH="$HOME/.opencode/bin:$PATH"
 
+# aws cli v2 (official installer into ~/.local/aws-cli)
+[ -d "$HOME/.local/aws-cli/bin" ] && export PATH="$HOME/.local/aws-cli/bin:$PATH"
+
 # elixir / otp
 [ -d "$HOME/.elixir-install/installs/otp/27.1.2/bin" ] && export PATH="$HOME/.elixir-install/installs/otp/27.1.2/bin:$PATH"
 [ -d "$HOME/.elixir-install/installs/elixir/1.18.2-otp-27/bin" ] && export PATH="$HOME/.elixir-install/installs/elixir/1.18.2-otp-27/bin:$PATH"
