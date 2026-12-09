@@ -1,0 +1,8 @@
+#!/bin/bash
+# Chromium with the DevTools protocol on localhost:9922, for chrome-devtools
+# MCP and other CDP clients. Chromium ignores --remote-debugging-port on the
+# default profile, so this runs in its own persistent profile.
+exec chromium \
+    --remote-debugging-port=9922 \
+    --user-data-dir="$HOME/.config/chromium-rdp" \
+    "$@"

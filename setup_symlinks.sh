@@ -7,6 +7,8 @@ ln -s $(pwd)/nvim/init.lua $HOME/.config/nvim/init.lua
 ln -sf $(pwd)/.bash_aliases $HOME/.bash_aliases
 ln -sf $(pwd)/.xsession $HOME/.xsession
 ln -sf $(pwd)/scripts $HOME/scripts
+mkdir -p $HOME/.local/bin
+ln -sf $(pwd)/scripts/chromium-rdp $HOME/.local/bin/chromium-rdp
 ln -s $(pwd)/.xmonad $HOME/.xmonad
 
 mkdir -p $HOME/Pictures
