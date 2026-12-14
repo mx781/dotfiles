@@ -9,6 +9,7 @@ ln -sf $(pwd)/.xsession $HOME/.xsession
 ln -sf $(pwd)/scripts $HOME/scripts
 mkdir -p $HOME/.local/bin
 ln -sf $(pwd)/scripts/chromium-rdp $HOME/.local/bin/chromium-rdp
+ln -sf $(pwd)/scripts/calc $HOME/.local/bin/calc
 ln -s $(pwd)/.xmonad $HOME/.xmonad
 
 mkdir -p $HOME/Pictures

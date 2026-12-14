@@ -1,0 +1,3 @@
+#!/bin/bash
+# Calculator: a Python 3 shell in a terminal, with math imported.
+exec alacritty --title calc -e python3 -q -i -c 'from math import *'
