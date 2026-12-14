@@ -78,6 +78,7 @@
       - chromium
       - firefox
       - "{{ 'freerdp2-x11' if ansible_distribution_release == 'bookworm' else 'freerdp3-x11' }}"
+      - glow
       - gopass
       - gopass-archive-keyring
       - libreoffice

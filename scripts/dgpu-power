@@ -59,14 +59,15 @@ mode() { if [ -e "$OVERRIDE" ]; then echo off; else echo on; fi; }
 # The xinit of this user's running X session, if any.
 x_session() { pgrep -u "$(id -u)" -x xinit | head -n 1; }
 
-# Whether the running X server holds the NVIDIA GPU open: its /dev/nvidia*
-# nodes or the card's own DRM nodes. Rootless Xorg runs as us, so its fd
-# table is readable.
+# Whether the running X server drives the NVIDIA GPU, i.e. has the driver's
+# /dev/nvidia* nodes open. Rootless Xorg runs as us, so its fd table is
+# readable. The card's DRM node is deliberately not counted: even with
+# AutoAddGPU off, X opens /dev/dri/cardN while probing and keeps that fd for
+# the whole session. It is inert (the card still reaches D3cold and stays
+# there), and counting it made `off` look like `on`.
 x_holds_gpu() {
-    nodes=$(ls "$GPU/drm" 2>/dev/null | sed 's|^|/dev/dri/|' | paste -sd'|' -)
-    pattern="/dev/nvidia${nodes:+|$nodes}"
     for pid in $(pgrep -u "$(id -u)" -x Xorg); do
-        ls -l "/proc/$pid/fd" 2>/dev/null | grep -Eq -- "-> ($pattern)" && return 0
+        ls -l "/proc/$pid/fd" 2>/dev/null | grep -q -- '-> /dev/nvidia' && return 0
     done
     return 1
 }
