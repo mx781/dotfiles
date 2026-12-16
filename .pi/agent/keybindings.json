@@ -1,0 +1,6 @@
+{
+  "$schema": "https://pi.dev/schemas/keybindings.schema.json",
+  "tui.input.newLine": ["alt+enter", "shift+enter", "ctrl+j"],
+  "app.message.followUp": "ctrl+q",
+  "app.suspend": []
+}
