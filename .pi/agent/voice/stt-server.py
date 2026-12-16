@@ -7,7 +7,7 @@ GET  /health     -> {"ok": true, "model": ..., "device": ...}
 POST /shutdown   -> stops the server
 
 Env:
-  PI_VOICE_MODEL     model name/path (default: large-v3-turbo)
+  PI_VOICE_MODEL     model name/path (default: picked to keep live passes fast, see pick_model)
   PI_VOICE_DEVICE    cuda | cpu (default: cuda, falls back to cpu)
   PI_VOICE_COMPUTE   compute type (default: int8_float16 on cuda, int8 on cpu)
   PI_VOICE_LANGUAGE  language code or "auto" (default: en)
@@ -17,6 +17,7 @@ Env:
 import io
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -24,9 +25,32 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("PI_VOICE_PORT", "8178"))
-MODEL = os.environ.get("PI_VOICE_MODEL", "large-v3-turbo")
 LANGUAGE = os.environ.get("PI_VOICE_LANGUAGE", "en")
 PROMPT = os.environ.get("PI_VOICE_PROMPT") or None
+
+
+def pick_model(device):
+    """Default model for this hardware.
+
+    Whisper encodes a full 30s window per pass however short the clip, so the encoder
+    size sets the live latency. Measured per pass on a 4 GB Quadro T1000 / i7-9750H:
+    large-v3-turbo 2.2s (cpu 12s), small.en 0.6s (cpu 2.5s), base.en 0.2s (cpu 0.9s).
+    """
+    if os.environ.get("PI_VOICE_MODEL"):
+        return os.environ["PI_VOICE_MODEL"]
+    en = ".en" if LANGUAGE == "en" else ""
+    if device == "cpu":
+        return "base" + en
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=10, check=True,
+        ).stdout
+        vram_mb = int(out.split()[0])
+    except Exception as e:  # noqa: BLE001
+        print(f"[stt] can't read VRAM ({e}); assuming a large GPU", file=sys.stderr, flush=True)
+        return "large-v3-turbo"
+    return "large-v3-turbo" if vram_mb >= 6000 else "small" + en  # VRAM as a proxy for speed
 
 
 class _Placeholder(BaseHTTPRequestHandler):
@@ -45,15 +69,17 @@ def load_model():
     if device == "cuda":
         try:
             ct = os.environ.get("PI_VOICE_COMPUTE", "int8_float16")
-            return WhisperModel(MODEL, device="cuda", compute_type=ct), "cuda", ct
+            name = pick_model("cuda")
+            return WhisperModel(name, device="cuda", compute_type=ct), name, "cuda", ct
         except Exception as e:  # noqa: BLE001
             print(f"[stt] cuda load failed ({e}); falling back to cpu", file=sys.stderr, flush=True)
     ct = os.environ.get("PI_VOICE_COMPUTE_CPU", "int8")
-    return WhisperModel(MODEL, device="cpu", compute_type=ct, cpu_threads=min(8, os.cpu_count() or 4)), "cpu", ct
+    name = pick_model("cpu")
+    return WhisperModel(name, device="cpu", compute_type=ct, cpu_threads=min(8, os.cpu_count() or 4)), name, "cpu", ct
 
 
 t0 = time.time()
-model, DEVICE, COMPUTE = load_model()
+model, MODEL, DEVICE, COMPUTE = load_model()
 lock = threading.Lock()
 
 # Warm-up so the first real request isn't slow (CUDA kernels / allocator).

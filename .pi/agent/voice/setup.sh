@@ -3,7 +3,8 @@
 #   - Python venv with faster-whisper + pip-provided CUDA 12 libs (no CUDA toolkit needed)
 #   - x11-keywatch: tiny X11 helper for exact Space-release detection
 # Needs: uv, gcc, libx11-dev, pipewire (pw-record) or alsa-utils (arecord).
-# The Whisper model (~1.6 GB, large-v3-turbo) downloads on first server start.
+# The Whisper model downloads on first server start: large-v3-turbo (~1.6 GB), or a smaller
+# one on GPUs under 6 GB / CPU (override with PI_VOICE_MODEL).
 set -euo pipefail
 DIR="$HOME/.pi/agent/voice"
 SRC="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
