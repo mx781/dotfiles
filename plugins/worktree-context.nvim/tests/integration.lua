@@ -51,8 +51,27 @@ local ok, err = xpcall(function()
   fzf.live_grep = original
   assert(#captured.search_paths == 2)
 
-  -- Source the real project mapping; PATH replaces rsync before invocation.
-  vim.cmd.source('/home/maksis/hub/gravity/rl-bot/.vimlocal')
+  -- A project-style sync mapping that resolves the file's own Git root (like a
+  -- per-project .vimlocal would); PATH replaces rsync before invocation.
+  vim.cmd([[
+    function! WorktreeTestSyncCurrentFile(destination) abort
+      let l:source = resolve(expand('%:p'))
+      if empty(l:source) || &buftype !=# ''
+        throw 'Sync requires a file buffer'
+      endif
+      let l:roots = systemlist(['git', '-C', fnamemodify(l:source, ':h'), 'rev-parse', '--show-toplevel'])
+      if v:shell_error || empty(l:roots)
+        throw 'Cannot determine the current file worktree root'
+      endif
+      let l:prefix = resolve(l:roots[0]) . '/'
+      if stridx(l:source, l:prefix) != 0
+        throw 'Current file is outside its worktree root'
+      endif
+      let l:relative = strpart(l:source, strlen(l:prefix))
+      write
+      execute '!rsync -avz --protect-args --mkpath ' . shellescape(l:source, 1) . ' ' . shellescape(a:destination . l:relative, 1)
+    endfunction
+  ]])
   vim.fn.writefile({ '#!/usr/bin/python3', 'import json, os, sys',
     'with open(os.environ["WORKTREE_TEST_CAPTURE"], "w") as f: json.dump(sys.argv[1:], f)' }, tmp .. '/rsync')
   vim.fn.setfperm(tmp .. '/rsync', 'rwx------')
@@ -60,12 +79,12 @@ local ok, err = xpcall(function()
   assert(plugin.switch(linked))
   vim.env.PATH = tmp .. ':' .. vim.env.PATH
   assert(vim.fn.exepath('rsync') == tmp .. '/rsync')
-  vim.fn.RLBotSyncCurrentFile('test-host:/target/')
+  vim.fn.WorktreeTestSyncCurrentFile('test-host:/target/')
   local args = vim.json.decode(table.concat(vim.fn.readfile(tmp .. '/argv.json'), '\n'))
   assert(args[#args - 1] == main .. '/src/file name.txt')
   assert(args[#args] == 'test-host:/target/src/file name.txt', vim.inspect(args))
   plugin.disable()
-  vim.fn.RLBotSyncCurrentFile('test-host:/target/')
+  vim.fn.WorktreeTestSyncCurrentFile('test-host:/target/')
   print('PASS: real NERDTree, focus preservation, closed sidebar, sync with spaces and different cwd, disabled sync')
 end, debug.traceback)
 vim.cmd.cd('/tmp')

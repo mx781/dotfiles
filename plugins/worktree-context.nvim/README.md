@@ -90,9 +90,9 @@ local relative = require('worktree-context').relative_path() -- raises on error
 ```
 
 These helpers resolve the file's own Git root, even while another worktree is
-active. They run Git with argument arrays, not shell interpolation. The rl-bot
-project mapping independently uses the same Git-root rule so syncing continues
-to work when the plugin is disabled.
+active. They run Git with argument arrays, not shell interpolation. Project-specific
+sync mappings (e.g. in a `.vimlocal`) can independently use the same Git-root
+rule so syncing continues to work when the plugin is disabled.
 
 ## Tests
 
@@ -106,5 +106,5 @@ nvim --headless -u NONE -l plugins/worktree-context.nvim/tests/persistence.lua
 Tests use temporary local repositories and never run sync or access a remote.
 
 `tests/integration.lua` additionally checks the locally installed NERDTree and
-fzf-lua integrations and rl-bot's `.vimlocal`. It invokes sync only after replacing
+fzf-lua integrations and a project-style sync mapping defined inline. It invokes sync only after replacing
 rsync with a temporary argument-capture stub; it never contacts a remote host.
