@@ -130,38 +130,69 @@ function wavFromPcm(pcm: Buffer): Buffer {
 
 // ── STT server ───────────────────────────────────────────────────────────────
 
-async function health(timeoutMs = 600): Promise<any | undefined> {
+type Probe = "ready" | "loading" | "down";
+
+/** Health payload; undefined if not answering. Also records readiness in `serverReady`. */
+let serverReady = false;
+let lastProbeAt = 0;
+async function health(timeoutMs = 600): Promise<{ probe: Probe; info?: any }> {
+	lastProbeAt = Date.now();
 	try {
 		const r = await fetch(`${BASE_URL}/health`, { signal: AbortSignal.timeout(timeoutMs) });
-		return r.ok ? await r.json() : undefined;
-	} catch {
-		return undefined;
+		if (r.ok) {
+			const info: any = await r.json();
+			serverReady = true;
+			return { probe: "ready", info };
+		}
+		serverReady = false;
+		return { probe: "down" };
+	} catch (err: any) {
+		// The daemon binds its port before loading the model, so a timeout means "loading"
+		// (or briefly busy, if it was ready before); only a refused connection means "down".
+		if (err?.name === "TimeoutError") return { probe: serverReady ? "ready" : "loading" };
+		serverReady = false;
+		return { probe: "down" };
 	}
 }
 
 let serverStarting: Promise<boolean> | undefined;
-let serverKnownUp = false;
+let serverStartingSince = 0;
 
-function spawnServer(): void {
+/** Spawns the daemon; the returned function tells whether that process has exited. */
+function spawnServer(): () => boolean {
 	if (!fs.existsSync(SERVER_SH)) throw new Error(`missing ${SERVER_SH}`);
 	const out = fs.openSync(SERVER_LOG, "a");
 	const child = spawn(SERVER_SH, [], { detached: true, stdio: ["ignore", out, out] });
+	let exited = false;
+	child.once("exit", () => (exited = true));
+	child.once("error", () => (exited = true));
 	child.unref();
 	fs.closeSync(out);
+	return () => exited;
 }
 
-/** Ensure the shared daemon is up; spawns it if needed. Safe to call concurrently. */
-function ensureServer(maxWaitMs = 240_000): Promise<boolean> {
+/**
+ * Ensure the shared daemon is up; spawns it if needed. Safe to call concurrently.
+ * Resolves false as soon as the daemon dies. The wait is long because the first start
+ * downloads the model, so never await this while holding the user's input.
+ */
+function ensureServer(maxWaitMs = 30 * 60_000): Promise<boolean> {
 	if (serverStarting) return serverStarting;
+	serverStartingSince = Date.now();
 	serverStarting = (async () => {
-		if (await health()) return (serverKnownUp = true);
-		spawnServer(); // if another pi already spawned one, ours exits with EADDRINUSE
+		let { probe } = await health();
+		if (probe === "ready") return true;
+		// If another pi is already loading one, just wait for it. If we race, ours exits with EADDRINUSE.
+		const exited = probe === "down" ? spawnServer() : () => true;
 		const deadline = Date.now() + maxWaitMs;
 		while (Date.now() < deadline) {
-			if (await health(1500)) return (serverKnownUp = true);
-			await new Promise((r) => setTimeout(r, 500));
+			const gone = exited(); // sample before probing, so a racing winner is seen as listening
+			({ probe } = await health(1500));
+			if (probe === "ready") return true;
+			if (probe === "down" && gone) return false;
+			await new Promise((r) => setTimeout(r, 500).unref());
 		}
-		return (serverKnownUp = false);
+		return false;
 	})().finally(() => {
 		serverStarting = undefined;
 	});
@@ -397,6 +428,8 @@ export default function (pi: ExtensionAPI) {
 	let autoSubmit = process.env.PI_VOICE_AUTOSUBMIT === "1";
 	/** Swallow trailing OS key-repeats after a hold ended early (Enter/Esc while still holding). */
 	let swallowSpacesUntil = 0;
+	/** The user tried to dictate too early and is waiting to hear when voice is ready. */
+	let announceReady = false;
 
 	const render = () => tui?.requestRender();
 
@@ -448,7 +481,23 @@ export default function (pi: ExtensionAPI) {
 
 	const startRecorder = (d: Dictation) => {
 		if (!d.rec) d.rec = new Recorder();
-		if (!serverKnownUp) void ensureServer(); // warm the daemon while the user talks
+	};
+
+	/** Readiness gate: if the daemon can't transcribe yet, say so and start it in the background. */
+	const refuseUntilReady = () => {
+		const waited = serverStarting ? ` (${Math.round((Date.now() - serverStartingSince) / 1000)}s)` : "";
+		flash(`voice isn't ready yet: speech model loading${waited}`);
+		if (announceReady) return;
+		announceReady = true;
+		ensureServer()
+			.then((ok) => {
+				if (ok) flash("voice ready: hold Space to talk");
+				else flash(`speech server failed to start (see ${SERVER_LOG})`, "error", 8000);
+			})
+			.catch((err) => flash(`speech server failed to start: ${err?.message ?? err}`, "error", 8000))
+			.finally(() => {
+				announceReady = false;
+			});
 	};
 
 	const cancel = (note?: string) => {
@@ -471,6 +520,12 @@ export default function (pi: ExtensionAPI) {
 			const lines = ed.getLines?.();
 			const cur = ed.getCursor?.();
 			if (lines && cur && cur.col > 0 && lines[cur.line]?.[cur.col - 1] === " ") ed.handleInput("\x7f");
+		}
+		if (!serverReady) {
+			reset();
+			swallowSpacesUntil = Date.now() + REPEAT_WAIT_MS; // Space is still held: eat its key-repeats
+			refuseUntilReady();
+			return;
 		}
 		if (ed) d.region = new LiveRegion(ed);
 		startRecorder(d);
@@ -508,7 +563,7 @@ export default function (pi: ExtensionAPI) {
 		const tailBytes = d.rec.bytes - d.committedBytes;
 		if (tailBytes < LIVE_MIN_AUDIO_S * BYTES_PER_SEC) return;
 		if (d.rec.bytes - d.lastSentBytes < LIVE_MIN_NEW_S * BYTES_PER_SEC) return;
-		if (!serverKnownUp) return;
+		if (!serverReady) return;
 		d.inflight = true;
 		d.lastSentBytes = d.rec.bytes;
 		const base = d.committedBytes;
@@ -569,7 +624,12 @@ export default function (pi: ExtensionAPI) {
 			return;
 		}
 		try {
-			if (!(await ensureServer())) throw new Error(`STT server didn't start (see ${SERVER_LOG})`);
+			// Never wait for a (re)start here: input is blocked while finalizing.
+			if ((await health(2000)).probe !== "ready") {
+				void ensureServer().catch(() => {});
+				throw new Error("speech server went away; restarting it, try again shortly");
+			}
+			if (d.dead) return;
 			const r = tail.length >= 0.2 * BYTES_PER_SEC ? await transcribe(tail, d.committedText || undefined) : undefined;
 			if (d.dead) return;
 			d.partial = r?.text ?? "";
@@ -620,6 +680,10 @@ export default function (pi: ExtensionAPI) {
 				if (isToggle) {
 					const ed = focusedEditor();
 					if (!ed) return undefined;
+					if (!serverReady) {
+						refuseUntilReady();
+						return { consume: true };
+					}
 					dict = new Dictation(ed);
 					dict.region = new LiveRegion(ed);
 					startRecorder(dict);
@@ -636,7 +700,9 @@ export default function (pi: ExtensionAPI) {
 					dict = new Dictation(ed);
 					// Empty editor: start capturing speculatively so no audio is lost while we decide.
 					// With text: wait for hold confirmation (don't pop the mic on every typed space).
-					if (empty) startRecorder(dict);
+					if (empty && serverReady) startRecorder(dict);
+					// Notice a daemon that died (or came up) since; usually answers before the hold is confirmed.
+					if (Date.now() - lastProbeAt > 5000) void health();
 					phase = "pending";
 					keywatch = new KeyWatch(
 						(state) => {
@@ -756,7 +822,7 @@ export default function (pi: ExtensionAPI) {
 					}
 				}
 			} else if (phase === "finalizing") {
-				line = ` ${t.fg("accent", "◌")} ${t.fg("muted", "Finalizing…")}`;
+				line = ` ${t.fg("accent", "◌")} ${t.fg("muted", "Finalizing…")}  ${t.fg("dim", "esc cancel")}`;
 			} else if (message && Date.now() < message.until) {
 				line = ` ${t.fg(message.kind === "error" ? "error" : "dim", `🎙 ${message.text}`)}`;
 			}
@@ -807,7 +873,7 @@ export default function (pi: ExtensionAPI) {
 				} catch {
 					// not running
 				}
-				serverKnownUp = false;
+				serverReady = false;
 				if (cmd === "stop") {
 					ctx.ui.notify("STT server stopped (VRAM freed)", "info");
 					return;
@@ -816,13 +882,18 @@ export default function (pi: ExtensionAPI) {
 			}
 			if (cmd === "start" || cmd === "restart") {
 				ctx.ui.notify("starting STT server…", "info");
-				const ok = await ensureServer();
-				ctx.ui.notify(ok ? "STT server ready" : `STT server failed — see ${SERVER_LOG}`, ok ? "info" : "error");
+				// Not awaited: the first start downloads the model and can take minutes.
+				ensureServer()
+					.then((ok) =>
+						flash(ok ? "STT server ready" : `STT server failed (see ${SERVER_LOG})`, ok ? "info" : "error", 6000),
+					)
+					.catch((err) => flash(`STT server failed: ${err?.message ?? err}`, "error", 6000));
 				return;
 			}
-			const h = await health(1000);
-			serverKnownUp = !!h;
-			const serverInfo = h ? `${h.model} on ${h.device}/${h.compute} (pid ${h.pid})` : "not running";
+			const { probe, info: h } = await health(1000);
+			const serverInfo = h
+				? `${h.model} on ${h.device}/${h.compute} (pid ${h.pid})`
+				: { ready: "busy", loading: "loading model…", down: "not running" }[probe];
 			const x11 = fs.existsSync(KEYWATCH)
 				? `x11 key-watch (DISPLAY=${process.env.DISPLAY || ":0"})`
 				: "key-repeat heuristic";
