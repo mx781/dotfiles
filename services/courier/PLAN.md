@@ -91,7 +91,7 @@ Use a new Vast key with `instance_read`, `instance_write` and `user_read` (for c
 
 ## Where it runs
 
-On maks.is (never max.is, which is someone else's) as two processes under your normal user, started by cron each minute behind a lock. Cron brings them back after a crash or reboot and needs no root; a systemd user service would need lingering enabled, and Docker adds little here. The code must run on Python 3.8. No port is opened, and nothing existing changes except two added crontab lines.
+On maks.is (never max.is, a different address) as two processes under your normal user, started by cron each minute behind a lock. Cron brings them back after a crash or reboot and needs no root; a systemd user service would need lingering enabled, and Docker adds little here. The code must run on Python 3.8. No port is opened, and nothing existing changes except two added crontab lines.
 
     services/courier/
       courier.py  vastwatch.py  install.sh  README.md
