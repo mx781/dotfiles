@@ -8,12 +8,12 @@ Build a small hub directly on the Telegram Bot API (Python, standard library onl
 
 | Option | Why not |
 | --- | --- |
-| OpenClaw | Closest. Its Gateway has `question.request` / `question.waitAnswer`, but pending questions live in process memory and are lost on restart, and the request returns an id and expiry, not proof of delivery. The shared Gateway token is full operator access. Needs Node 24.16+ and a 361 MB package. GitHub lists 100+ security advisories published from 2026-06-30 to 2026-11-19. |
+| OpenClaw | Closest: scripts can send messages with buttons, and the Gateway has `question.request` / `question.waitAnswer`. But pending questions live in process memory and are lost on restart, and the request returns no proof of delivery. Whether a question asked by a script, outside an agent session, reaches Telegram is unconfirmed. The shared Gateway token is full operator access; 361 MB package; 100+ security advisories from 2026-06-30 to 2026-11-19. |
 | n8n "Send and Wait" | Has approval, free text and a time limit, but answers return over a web address; in-chat buttons need public HTTPS. |
-| Home Assistant | Telegram buttons and reply ids arrive as events; matching, deadlines and storage would be ours to write inside a large install. |
-| ntfy | Good push. Up to three buttons, which open a link, call a URL, copy or broadcast. No typed reply, not Telegram, and a button needs a URL the phone can reach. |
-| Apprise, Gotify | Sending only (Apprise); its own app and no documented reply to the asking service (Gotify). |
-| MCP "ask a human" servers | Right shape (`notify_human`, `ask_human` with choices and timeout), but mostly a few days of work with 0-19 stars, and they wait inside one agent session. Two such servers on one token would conflict. |
+| Home Assistant | Buttons and replies arrive as events; matching, deadlines and storage would still be ours to write. |
+| ntfy | Good push, with up to three buttons that can call a URL. Not Telegram, no typed reply, and matching answers to questions would still be ours to build. |
+| Apprise, Gotify | No documented way to return a reply to the asking service. |
+| MCP "ask a human" servers | Right shape (`notify_human`, `ask_human` with choices and timeout), but the ones found are small (0-19 stars) and mostly quiet for months. |
 | Claude Code Telegram channel | For talking to an open Claude session; events arrive only while it is open. Needs its own bot token. |
 
 **Is there a standard?** Not for this. MCP elicitation and A2A `input-required` standardise how an *agent* asks through its *client*; neither covers delivery to a phone, deadlines or restarts. We keep `notify` / `ask` with choices and a timeout, so an MCP wrapper for Claude sessions can be added later without changing services.
@@ -32,14 +32,14 @@ JSON over HTTP on a Unix socket, `~/.local/state/courier/courier.sock`, plus a `
 | `courier cancel ID` | `DELETE /v1/ask/ID` | state |
 | `courier replies --service S --after N` | `GET /v1/replies` | replies to plain notifications |
 
-`--key` makes `ask` repeatable: the same service and key return the same question, so a restarted service neither asks twice nor resets the clock. Free text is accepted as well as buttons.
+`--key` makes `ask` repeatable: the same service and key return the same question, so a restarted service neither asks twice nor resets the clock. To ask again on purpose, use a new key. Free text is accepted as well as buttons.
 
 | State | Meaning |
 | --- | --- |
 | `undelivered` | Telegram has not accepted it (down, no token, not paired). The hub retries; the clock has not started. |
 | `pending` | Delivered; waiting for an answer. |
 | `answered` | Contains the choice or the text. |
-| `expired` | Delivered, deadline passed, **and** a read of Telegram begun after the deadline succeeded and found no answer. |
+| `expired` | Delivered, deadline passed, **and** reads of Telegram begun after the deadline have emptied the queue (an empty batch) with no answer. |
 | `lost` | The hub could not read Telegram for over 23 hours, so an answer may be gone. Ask again. |
 | `cancelled` | Withdrawn by the service. |
 
@@ -49,19 +49,19 @@ Only `expired` means "the user did not reply". A "keep" sent during an outage wa
 
 ## Worked example: the Vast watchdog
 
-    courier ask --service vast --key "INSTANCE_ID:stopped:SINCE" \
+    courier ask --service vast --key "INSTANCE_ID:stopped:SINCE:ROUND" \
       --choice keep="Keep 8h" --choice purge="Purge now" --timeout 15m \
       "Instance 'LABEL' has been stopped for 10 min and still bills for disk. Purging in 15 min."
     courier result q_7f3a --wait 50s
     {"id":"q_7f3a","state":"answered","answer":{"choice":"keep"}}
 
-It checks every minute and keeps its own samples, because `gpu_util` is only a momentary value.
+It checks every minute and keeps its own samples, because `gpu_util` is only a momentary value. A missing sample counts as unknown, not idle. `ROUND` is stored and goes up when a "keep" runs out, a question is `lost`, or an `expired` result is too old to use.
 
 | Seen | Action |
 | --- | --- |
 | Stopped or exited for 10 min | Ask, 15 min deadline, then purge |
 | Running, every GPU sample at most 5% for 2 h (counted from first running) | Same |
-| Loading for over 60 min, or host offline/unknown | Tell only, never purge |
+| Loading for over 60 min, host offline, or any unrecognised status | Tell only, never purge |
 | Credit under $3 or under 12 h at the current rate | Tell only, once a day |
 
 Purge rules:
@@ -70,6 +70,7 @@ Purge rules:
 2. Re-read the instance first: same id and start date, still suspicious. If it recovered or vanished, cancel the question and say so.
 3. Destroy that one id, list instances again, and report "gone" or "failed, still billing". Retry failures only after another re-read.
 4. Read every page of the instance list (25 per page).
+5. Development and tests never stop, change or destroy a real instance; the destroy path runs only against a fake Vast.
 
 ## Storage and failures
 
@@ -90,7 +91,7 @@ Use a new Vast key with `instance_read`, `instance_write` and `user_read` (for c
 
 ## Where it runs
 
-On maks.is as two processes under your normal user, started by cron each minute behind a lock. Cron brings them back after a crash or reboot and needs no root; a systemd user service would need lingering enabled, and Docker adds little here. The code must run on Python 3.8. Nothing existing changes except two added crontab lines.
+On maks.is (never max.is, which is someone else's) as two processes under your normal user, started by cron each minute behind a lock. Cron brings them back after a crash or reboot and needs no root; a systemd user service would need lingering enabled, and Docker adds little here. The code must run on Python 3.8. No port is opened, and nothing existing changes except two added crontab lines.
 
     services/courier/
       courier.py  vastwatch.py  install.sh  README.md
