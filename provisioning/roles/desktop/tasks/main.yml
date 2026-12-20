@@ -37,6 +37,7 @@
     - image/jpeg
     - image/jpg
     - image/gif
+    - image/tiff
   changed_when: false
 
 - name: Install xinput for runtime pointer device tuning

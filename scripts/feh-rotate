@@ -1,0 +1,36 @@
+#!/bin/sh
+# Rotate an image file in place by 90 degrees, for feh's rotate-and-save keys.
+# Usage: feh-rotate cw|ccw IMAGE
+#
+# JPEG goes through jpegtran so the pixels are not re-encoded. Everything else
+# (TIFF, PNG, ...) goes through ImageMagick, which keeps bit depth, compression
+# and every page of a multi-page TIFF. An existing EXIF/TIFF orientation tag is
+# applied first and reset, so the result is never rotated twice.
+set -eu
+
+case ${1-} in
+  cw) angle=90 ;;
+  ccw) angle=270 ;;
+  *) echo "Usage: feh-rotate cw|ccw IMAGE" >&2; exit 2 ;;
+esac
+file=${2:?Usage: feh-rotate cw|ccw IMAGE}
+
+dir=$(dirname -- "$file")
+tmp=$(mktemp "$dir/.feh-rotate.XXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+
+format=$(magick identify -format '%m' "$file[0]")
+case $format in
+  JPEG)
+    jpegtran -copy all -rotate "$angle" -outfile "$tmp" "$file"
+    ;;
+  *)
+    compress=$(magick identify -format '%C' "$file[0]")
+    magick "$file" -auto-orient -rotate "$angle" -compress "$compress" "$format:$tmp"
+    ;;
+esac
+
+# Keep the original's permissions, then replace it atomically.
+chmod --reference="$file" -- "$tmp"
+mv -f -- "$tmp" "$file"
+trap - EXIT

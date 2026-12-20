@@ -135,6 +135,8 @@
       - wmctrl
       - xclip
       - python3-pil
+      - imagemagick
+      - libjpeg-turbo-progs
       - xdg-utils
       - xinit
       - xorg

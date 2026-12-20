@@ -1,2 +1,8 @@
 # Copy the image to the X11 clipboard; retain the numbered action shortcut.
 action_1 1 C-c
+# < and > rotate the file itself and save it (see feh-rotate).
+action_2 2 greater
+action_3 3 less
+# Rotate only the on-screen view, without touching the file.
+orient_1 braceright
+orient_3 braceleft

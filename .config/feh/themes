@@ -1,1 +1,1 @@
-feh --action1 ';[Copy image]"$HOME/scripts/feh-copy" %F'
+feh --action1 ';[Copy image]"$HOME/scripts/feh-copy" %F' --action2 ';[Rotate right and save]"$HOME/scripts/feh-rotate" cw %F' --action3 ';[Rotate left and save]"$HOME/scripts/feh-rotate" ccw %F'
