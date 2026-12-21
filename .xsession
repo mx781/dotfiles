@@ -21,6 +21,10 @@ clipmenud &
 # DISPLAY here for the same reason as clipmenud, so start it from the session.
 dunst &
 
+# gnome-keyring's unlock dialog never says which program asked; this names it
+# in a notification.
+~/scripts/keyring-watch > /dev/null 2>&1 &
+
 # Lock the screen before suspend (and on X screensaver idle). -l holds
 # logind's sleep inhibitor until xsecurelock has grabbed the display, so
 # resume lands on the lock screen rather than a briefly visible desktop.

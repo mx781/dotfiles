@@ -1,0 +1,39 @@
+#!/bin/bash
+# Name the program behind gnome-keyring's "An application wants access to the
+# keyring 'Default'" dialog.
+#
+# The dialog comes from gcr-prompter on behalf of gnome-keyring-daemon, so it
+# can't say who asked. A client opens it by calling Prompt on a Secret Service
+# prompt object. Watch the session bus for that call, resolve the sender to a
+# PID right away (CLI callers exit soon after) and show the command, its parent
+# and its systemd unit in a dunst notification. Repeat requests replace the
+# same notification instead of stacking new ones.
+
+notify_id=73519  # arbitrary fixed id so dunst replaces the previous popup
+
+describe() {
+    local pid=$1 ppid unit
+    ppid=$(ps -o ppid= -p "$pid" | tr -d ' ')
+    unit=$(sed -n 's|^0::.*/\([^/]*\)$|\1|p' "/proc/$pid/cgroup" 2>/dev/null)
+    printf '%s\nparent: %s\nunit: %s' \
+        "$(ps -o args= -p "$pid" | cut -c1-200)" \
+        "$([ -n "$ppid" ] && ps -o args= -p "$ppid" | cut -c1-200)" \
+        "${unit:-?}"
+}
+
+stdbuf -oL dbus-monitor --session \
+    "type='method_call',interface='org.freedesktop.Secret.Prompt',member='Prompt'" |
+while read -r line; do
+    [[ $line == *member=Prompt* ]] || continue
+    sender=$(sed -n 's/.*sender=\([^ ]*\).*/\1/p' <<<"$line")
+    pid=$(busctl --user call org.freedesktop.DBus /org/freedesktop/DBus \
+        org.freedesktop.DBus GetConnectionUnixProcessID s "$sender" 2>/dev/null |
+        awk '{print $2}')
+    if [ -n "$pid" ]; then
+        body=$(describe "$pid")
+    else
+        body="$sender exited before it could be identified"
+    fi
+    echo "$(date +%T) pid=${pid:-?} ${body%%$'\n'*}"
+    dunstify -r "$notify_id" -a keyring "Keyring unlock requested ($(date +%H:%M:%S))" "$body"
+done
